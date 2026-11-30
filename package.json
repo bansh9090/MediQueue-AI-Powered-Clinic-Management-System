@@ -1,0 +1,12 @@
+{
+  "name": "mediqueue-project",
+  "version": "1.0.0",
+  "description": "MediQueue – AI-Powered Clinic Management System",
+  "scripts": {
+    "dev:backend": "npm --prefix backend run dev",
+    "dev:frontend": "npm --prefix frontend run dev",
+    "seed": "npm --prefix backend run seed",
+    "test:concurrency": "npm --prefix backend run test:concurrency",
+    "build:frontend": "npm --prefix frontend run build"
+  }
+}
