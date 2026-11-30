@@ -14,29 +14,39 @@ const Register = () => {
   const { register } = useAuth();
   const navigate = useNavigate();
 
-  const handleSubmit = async (e) => {
-    e.preventDefault();
-    try {
-      setLoading(true);
-      const user = await register({
-        name,
-        email,
-        password,
-        phone,
-        role,
-        specialization: role === 'doctor' ? specialization : undefined,
-      });
+ 
+const handleSubmit = async (e) => {
+  e.preventDefault();
 
-      if (user.role === 'patient') navigate('/patient');
-      else if (user.role === 'doctor') navigate('/doctor');
-      else if (user.role === 'receptionist') navigate('/receptionist');
-      else navigate('/');
-    } catch (err) {
-      // toast shown in context
-    } finally {
-      setLoading(false);
-    }
-  };
+  // Indian mobile number validation
+  if (!/^\+91 [6-9]\d{9}$/.test(phone)) {
+    alert('Please enter a valid 10-digit Indian mobile number.');
+    return;
+  }
+
+  try {
+    setLoading(true);
+
+    const user = await register({
+      name,
+      email,
+      password,
+      phone,
+      role,
+      specialization: role === 'doctor' ? specialization : undefined,
+    });
+
+    if (user.role === 'patient') navigate('/patient');
+    else if (user.role === 'doctor') navigate('/doctor');
+    else if (user.role === 'receptionist') navigate('/receptionist');
+    else navigate('/');
+  } catch (err) {
+    // toast shown in context
+  } finally {
+    setLoading(false);
+  }
+};
+
 
   return (
     <div className="min-h-screen bg-gradient-to-br from-slate-900 via-blue-950 to-slate-900 flex items-center justify-center p-4 sm:p-6">
@@ -113,21 +123,41 @@ const Register = () => {
             </div>
           </div>
 
-          <div>
-            <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
-              Phone Number
-            </label>
-            <div className="relative">
-              <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
-              <input
-                type="tel"
-                value={phone}
-                onChange={(e) => setPhone(e.target.value)}
-                placeholder="+1 (555) 000-0000"
-                className="w-full text-sm pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
-              />
-            </div>
-          </div>
+          
+<div>
+  <label className="block text-xs font-bold text-slate-700 uppercase tracking-wider mb-1">
+    Phone Number
+  </label>
+
+  <div className="relative">
+    <Phone className="w-4 h-4 text-slate-400 absolute left-3.5 top-3.5" />
+
+    <input
+      type="tel"
+      required
+      value={phone}
+      onChange={(e) => {
+        let digits = e.target.value.replace(/\D/g, '');
+
+        if (digits.startsWith('91')) {
+          digits = digits.slice(2);
+        }
+
+        digits = digits.slice(0, 10);
+
+        setPhone('+91 ' + digits);
+      }}
+      maxLength={14}
+      placeholder="+91 9876543210"
+      className="w-full text-sm pl-10 pr-4 py-2.5 rounded-xl border border-slate-200 focus:outline-hidden focus:ring-2 focus:ring-blue-500/20 focus:border-blue-600"
+    />
+  </div>
+
+      <p className="text-xs text-slate-500 mt-1">
+             Enter your 10-digit Indian mobile number.
+     </p>
+       </div>
+
 
           {role === 'doctor' && (
             <div>
