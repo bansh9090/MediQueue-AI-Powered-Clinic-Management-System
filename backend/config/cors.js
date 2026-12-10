@@ -3,7 +3,11 @@ const normalizeOrigin = (origin) => (origin ? origin.trim().replace(/\/+$/, '') 
 const BASE_ALLOWED_ORIGINS = [
   'http://localhost:5173',
   'https://mediqueue-clinic-management.vercel.app',
+  'https://mediqueue-healthcare-system.vercel.app',
 ];
+
+const VERCEL_PREVIEW_ORIGIN_REGEX =
+  /^https:\/\/mediqueue-healthcare-system-[a-z0-9-]+\.vercel\.app$/;
 
 const getAllowedOrigins = () => {
   const isProduction = process.env.NODE_ENV === 'production';
@@ -20,16 +24,23 @@ const getAllowedOrigins = () => {
   return [...new Set([...BASE_ALLOWED_ORIGINS, ...devOrigins, ...configured])];
 };
 
+const isOriginAllowed = (origin) => {
+  const normalized = normalizeOrigin(origin);
+  const allowedOrigins = getAllowedOrigins();
+
+  return (
+    allowedOrigins.includes(normalized) ||
+    VERCEL_PREVIEW_ORIGIN_REGEX.test(normalized)
+  );
+};
+
 const corsOriginCheck = (origin, callback) => {
   // Allow non-browser / server-to-server requests without an Origin header
   if (!origin) {
     return callback(null, true);
   }
 
-  const normalized = normalizeOrigin(origin);
-  const allowedOrigins = getAllowedOrigins();
-
-  if (allowedOrigins.includes(normalized)) {
+  if (isOriginAllowed(origin)) {
     return callback(null, true);
   }
 
