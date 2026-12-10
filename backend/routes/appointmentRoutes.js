@@ -7,12 +7,12 @@ const {
   updateAppointmentStatus,
   cancelAppointment,
 } = require('../controllers/appointmentController');
-const { protect, authorize } = require('../middleware/authMiddleware');
+const { protect, authorize, requireApprovedDoctor } = require('../middleware/authMiddleware');
 
-router.post('/', protect, bookAppointment);
-router.get('/my', protect, getMyAppointments);
-router.get('/:id', protect, getAppointmentById);
+router.post('/', protect, requireApprovedDoctor, bookAppointment);
+router.get('/my', protect, requireApprovedDoctor, getMyAppointments);
+router.get('/:id', protect, requireApprovedDoctor, getAppointmentById);
 router.patch('/:id/status', protect, authorize('receptionist', 'doctor', 'admin'), updateAppointmentStatus);
-router.delete('/:id', protect, cancelAppointment);
+router.delete('/:id', protect, requireApprovedDoctor, cancelAppointment);
 
 module.exports = router;

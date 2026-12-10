@@ -45,6 +45,16 @@ The platform allows patients to book appointments, receptionists to manage daily
 - Generate AI-assisted medical summaries.
 - Review and approve consultation notes.
 
+## 👤 Quick Demo Role Switching
+
+You can switch between any role with 1 click using the **Demo Switch** pill in the top navigation bar or on the login page:
+
+| Role | Demo Account | Primary Features |
+|---|---|---|
+| **Patient** | `patient.john@mediqueue.com` (`password123`) | Specialist directory, slot calendar, booking, real-time status tracker, slot cancellation |
+| **Receptionist** | `receptionist@mediqueue.com` (`password123`) | Live real-time queue, patient search, intake controls (Check-In → Waiting → Call In → Complete) |
+| **Doctor** | `doctor.sarah@mediqueue.com` (`password123`) | Daily consultation caseload, patient examination spotlight, AI Medical Notes Studio |
+
 ## Technology Stack
 
 | Category | Technologies |

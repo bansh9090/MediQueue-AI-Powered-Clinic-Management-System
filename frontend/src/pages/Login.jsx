@@ -1,7 +1,20 @@
 import React, { useState } from 'react';
 import { useAuth } from '../context/AuthContext';
 import { useNavigate, Link } from 'react-router-dom';
-import { Activity, Lock, Mail, ArrowRight, UserCheck, Stethoscope, ShieldAlert } from 'lucide-react';
+import { Activity, Lock, Mail, ArrowRight, UserCheck, ArrowLeft } from 'lucide-react';
+
+const getPostLoginRoute = (user) => {
+  if (!user) return '/';
+  if (user.role === 'patient') return '/patient';
+  if (user.role === 'receptionist') return '/receptionist';
+  if (user.role === 'admin') return '/admin';
+  if (user.role === 'doctor') {
+    return (user.verificationStatus || 'approved') === 'approved'
+      ? '/doctor'
+      : '/doctor-status';
+  }
+  return '/';
+};
 
 const Login = () => {
   const [email, setEmail] = useState('');
@@ -15,8 +28,8 @@ const Login = () => {
     try {
       setLoading(true);
       const user = await login(email, password);
-      redirectUser(user.role);
-    } catch (err) {
+      navigate(getPostLoginRoute(user));
+    } catch {
       // toast shown in AuthContext
     } finally {
       setLoading(false);
@@ -27,19 +40,12 @@ const Login = () => {
     try {
       setLoading(true);
       const user = await quickLogin(role);
-      redirectUser(user.role);
-    } catch (err) {
+      navigate(getPostLoginRoute(user));
+    } catch {
       // toast shown in AuthContext
     } finally {
       setLoading(false);
     }
-  };
-
-  const redirectUser = (role) => {
-    if (role === 'patient') navigate('/patient');
-    else if (role === 'receptionist') navigate('/receptionist');
-    else if (role === 'doctor') navigate('/doctor');
-    else navigate('/');
   };
 
   return (
@@ -47,6 +53,16 @@ const Login = () => {
       <div className="max-w-md w-full bg-white rounded-3xl shadow-2xl border border-slate-100 p-8 sm:p-10 relative overflow-hidden">
         {/* Glow decoration */}
         <div className="absolute top-0 right-0 -mr-16 -mt-16 w-40 h-40 rounded-full bg-blue-500/10 blur-2xl pointer-events-none" />
+
+        <div className="mb-4">
+          <Link
+            to="/"
+            className="inline-flex items-center gap-1 text-xs font-semibold text-slate-500 hover:text-blue-600 transition"
+          >
+            <ArrowLeft className="w-3.5 h-3.5" />
+            <span>Back to Home</span>
+          </Link>
+        </div>
 
         {/* Brand */}
         <div className="flex items-center gap-3 mb-8">
@@ -68,24 +84,40 @@ const Login = () => {
           <div className="grid grid-cols-3 gap-2">
             <button
               type="button"
+              disabled={loading}
               onClick={() => handleQuickLogin('patient')}
-              className="py-2 px-2 rounded-xl text-xs font-bold bg-white text-blue-700 border border-slate-200 hover:border-blue-400 hover:shadow-xs transition text-center"
+              className="py-2 px-2 rounded-xl text-xs font-bold bg-white text-blue-700 border border-slate-200 hover:border-blue-400 hover:shadow-xs transition text-center disabled:opacity-50"
             >
               Patient
             </button>
             <button
               type="button"
+              disabled={loading}
               onClick={() => handleQuickLogin('receptionist')}
-              className="py-2 px-2 rounded-xl text-xs font-bold bg-white text-emerald-700 border border-slate-200 hover:border-emerald-400 hover:shadow-xs transition text-center"
+              className="py-2 px-2 rounded-xl text-xs font-bold bg-white text-emerald-700 border border-slate-200 hover:border-emerald-400 hover:shadow-xs transition text-center disabled:opacity-50"
             >
               Receptionist
             </button>
             <button
               type="button"
+              disabled={loading}
               onClick={() => handleQuickLogin('doctor')}
-              className="py-2 px-2 rounded-xl text-xs font-bold bg-white text-purple-700 border border-slate-200 hover:border-purple-400 hover:shadow-xs transition text-center"
+              className="py-2 px-2 rounded-xl text-xs font-bold bg-white text-purple-700 border border-slate-200 hover:border-purple-400 hover:shadow-xs transition text-center disabled:opacity-50"
             >
               Doctor
+            </button>
+          </div>
+          <div className="flex items-center justify-between mt-2">
+            <p className="text-[11px] text-slate-500">
+              Demo password: <span className="font-semibold text-slate-700">password123</span>
+            </p>
+            <button
+              type="button"
+              disabled={loading}
+              onClick={() => handleQuickLogin('admin')}
+              className="text-[11px] font-bold text-indigo-600 hover:text-indigo-800 transition disabled:opacity-50"
+            >
+              Admin Demo →
             </button>
           </div>
         </div>
@@ -137,8 +169,8 @@ const Login = () => {
         </form>
 
         <div className="mt-6 text-center text-xs text-slate-500">
-          Need a patient account?{' '}
-          <Link to="/register" className="text-blue-600 hover:text-blue-700 font-bold">
+          New to MediQueue?{' '}
+          <Link to="/signup" className="text-blue-600 hover:text-blue-700 font-bold">
             Create an Account
           </Link>
         </div>

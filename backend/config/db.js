@@ -46,6 +46,8 @@ const connectDB = async () => {
     );
     console.log(`[MongoDB] Connected: ${conn.connection.host}/${conn.connection.name}`);
     await ensureAppointmentPartialIndex();
+    const { ensureDemoAccounts } = require('../utils/ensureDemoAccounts');
+    await ensureDemoAccounts();
   } catch (error) {
     console.error(`[MongoDB] Connection error: ${error.message}`);
     process.exit(1);

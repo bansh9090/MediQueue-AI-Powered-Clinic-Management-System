@@ -2,26 +2,9 @@ import React, { createContext, useContext, useEffect, useState, useRef } from 'r
 import { io } from 'socket.io-client';
 import { useAuth } from './AuthContext';
 import { useToast } from './ToastContext';
+import { SOCKET_URL } from '../config/env';
 
 const SocketContext = createContext(null);
-
-const PRODUCTION_SOCKET_URL = 'https://mediqueue-backend-wnjg.onrender.com';
-const DEVELOPMENT_SOCKET_URL = 'http://localhost:5000';
-
-const resolveSocketUrl = () => {
-  const envUrl = (import.meta.env.VITE_SOCKET_URL || '').trim().replace(/\/+$/, '');
-
-  if (import.meta.env.PROD) {
-    if (!envUrl || envUrl.includes('localhost') || envUrl.includes('127.0.0.1')) {
-      return PRODUCTION_SOCKET_URL;
-    }
-    return envUrl;
-  }
-
-  return envUrl || DEVELOPMENT_SOCKET_URL;
-};
-
-export const SOCKET_URL = resolveSocketUrl();
 
 const getTargetRoomsForUser = (user) => {
   if (!user) return [];
@@ -47,12 +30,17 @@ export const SocketProvider = ({ children }) => {
   const [isConnected, setIsConnected] = useState(false);
   const toast = useToast();
   const toastRef = useRef(toast);
-  toastRef.current = toast;
 
   useEffect(() => {
-    if (!token || !user) {
-      setSocket(null);
-      setIsConnected(false);
+    toastRef.current = toast;
+  }, [toast]);
+
+  const userId = user?._id;
+  const userRole = user?.role;
+  const doctorProfileId = user?.doctorProfileId || user?.doctorProfile?._id || user?.doctorProfile;
+
+  useEffect(() => {
+    if (!token || !userId) {
       return;
     }
 
@@ -67,7 +55,11 @@ export const SocketProvider = ({ children }) => {
     });
 
     const joinRooms = () => {
-      const rooms = getTargetRoomsForUser(user);
+      const rooms = getTargetRoomsForUser({
+        _id: userId,
+        role: userRole,
+        doctorProfileId,
+      });
       rooms.forEach((room) => {
         newSocket.emit('join_room', room);
       });
@@ -91,7 +83,7 @@ export const SocketProvider = ({ children }) => {
     };
 
     const handleAppointmentCreated = (appointment) => {
-      if (user.role === 'receptionist') {
+      if (userRole === 'receptionist') {
         toastRef.current.info(
           `New appointment booked: ${appointment.patientId?.name || 'Patient'} for ${appointment.appointmentDate} at ${appointment.slotId?.startTime || ''}`
         );
@@ -100,7 +92,7 @@ export const SocketProvider = ({ children }) => {
 
     const handleStatusChanged = (updateData) => {
       const patId = updateData.patientId?._id || updateData.patientId;
-      if (user.role === 'patient' && patId === user._id) {
+      if (userRole === 'patient' && patId === userId) {
         toastRef.current.info(
           `Appointment status updated to: ${String(updateData.status || '').toUpperCase()}`
         );
@@ -109,7 +101,7 @@ export const SocketProvider = ({ children }) => {
 
     const handleAppointmentCancelled = (cancelData) => {
       const patId = cancelData.patientId?._id || cancelData.patientId;
-      if (user.role === 'patient' && patId === user._id) {
+      if (userRole === 'patient' && patId === userId) {
         toastRef.current.warning(
           `Appointment on ${cancelData.appointmentDate} was cancelled.`
         );
@@ -126,7 +118,11 @@ export const SocketProvider = ({ children }) => {
     setSocket(newSocket);
 
     return () => {
-      const rooms = getTargetRoomsForUser(user);
+      const rooms = getTargetRoomsForUser({
+        _id: userId,
+        role: userRole,
+        doctorProfileId,
+      });
       if (newSocket.connected) {
         rooms.forEach((room) => newSocket.emit('leave_room', room));
       }
@@ -140,10 +136,13 @@ export const SocketProvider = ({ children }) => {
       setIsConnected(false);
       setSocket(null);
     };
-  }, [token, user?._id, user?.role, user?.doctorProfileId]);
+  }, [token, userId, userRole, doctorProfileId]);
+
+  const activeSocket = token && userId ? socket : null;
+  const activeConnected = token && userId ? isConnected : false;
 
   return (
-    <SocketContext.Provider value={{ socket, isConnected }}>
+    <SocketContext.Provider value={{ socket: activeSocket, isConnected: activeConnected }}>
       {children}
     </SocketContext.Provider>
   );

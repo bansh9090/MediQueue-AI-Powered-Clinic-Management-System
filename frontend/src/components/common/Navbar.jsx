@@ -1,8 +1,8 @@
 import React from 'react';
 import { useAuth } from '../../context/AuthContext';
 import { useSocket } from '../../context/SocketContext';
-import { Activity, LogOut, UserCircle2, Wifi, WifiOff } from 'lucide-react';
-import { useNavigate } from 'react-router-dom';
+import { Activity, LogOut, Wifi, WifiOff } from 'lucide-react';
+import { Link, useNavigate } from 'react-router-dom';
 
 const Navbar = () => {
   const { user, logout, quickLogin } = useAuth();
@@ -10,17 +10,28 @@ const Navbar = () => {
   const navigate = useNavigate();
 
   const handleRoleSwitch = async (role) => {
-    await quickLogin(role);
-    if (role === 'patient') navigate('/patient');
-    if (role === 'receptionist') navigate('/receptionist');
-    if (role === 'doctor') navigate('/doctor');
+    try {
+      const switchedUser = await quickLogin(role);
+      if (role === 'patient') navigate('/patient');
+      else if (role === 'receptionist') navigate('/receptionist');
+      else if (role === 'admin') navigate('/admin');
+      else if (role === 'doctor') {
+        navigate(
+          (switchedUser?.verificationStatus || 'approved') === 'approved'
+            ? '/doctor'
+            : '/doctor-status'
+        );
+      }
+    } catch {
+      // error toast shown in AuthContext
+    }
   };
 
   return (
     <header className="bg-white border-b border-slate-200 sticky top-0 z-30 shadow-xs">
       <div className="max-w-7xl mx-auto px-4 sm:px-6 lg:px-8 h-16 flex items-center justify-between gap-4">
         {/* Brand Logo */}
-        <div className="flex items-center gap-3">
+        <Link to="/" className="flex items-center gap-3">
           <div className="w-10 h-10 rounded-xl bg-gradient-to-tr from-blue-600 to-cyan-500 flex items-center justify-center text-white shadow-md shadow-blue-500/20">
             <Activity className="w-6 h-6 stroke-[2.5]" />
           </div>
@@ -35,7 +46,7 @@ const Navbar = () => {
             </div>
             <p className="text-[11px] text-slate-600 hidden sm:block font-medium">Smart Queue & Consultation Platform</p>
           </div>
-        </div>
+        </Link>
 
         {/* Center: Live Socket Status + Persona Switcher */}
         <div className="hidden lg:flex items-center gap-4">

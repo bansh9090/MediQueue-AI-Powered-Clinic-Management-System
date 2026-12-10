@@ -8,7 +8,7 @@ const rateLimit = require('express-rate-limit');
 
 const connectDB = require('./config/db');
 const { initSocket } = require('./config/socket');
-const { corsOriginCheck, getAllowedOrigins } = require('./config/cors');
+const { corsOptions, getAllowedOrigins } = require('./config/cors');
 const { errorHandler, notFound } = require('./middleware/errorMiddleware');
 
 // Route imports
@@ -18,6 +18,7 @@ const slotRoutes = require('./routes/slotRoutes');
 const appointmentRoutes = require('./routes/appointmentRoutes');
 const receptionistRoutes = require('./routes/receptionistRoutes');
 const medicalNoteRoutes = require('./routes/medicalNoteRoutes');
+const adminRoutes = require('./routes/adminRoutes');
 
 // Initialize app & server
 const app = express();
@@ -30,18 +31,15 @@ connectDB();
 // Initialize Socket.io
 initSocket(server);
 
+// CORS must be registered before security, rate-limit, and API routes (handles preflight OPTIONS too)
+app.use(cors(corsOptions));
+app.options('*', cors(corsOptions));
+
 // Security & Core Middleware
 app.use(
   helmet({
     contentSecurityPolicy: false, // Allows flexible API interaction in dev
-  })
-);
-
-app.use(
-  cors({
-    origin: corsOriginCheck,
-    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
-    credentials: true,
+    crossOriginResourcePolicy: { policy: 'cross-origin' },
   })
 );
 
@@ -79,6 +77,7 @@ app.use('/api/slots', slotRoutes);
 app.use('/api/appointments', appointmentRoutes);
 app.use('/api/staff', receptionistRoutes);
 app.use('/api/notes', medicalNoteRoutes);
+app.use('/api/admin', adminRoutes);
 
 // Error Handling Middleware
 app.use(notFound);

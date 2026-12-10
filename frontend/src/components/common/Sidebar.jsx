@@ -34,6 +34,12 @@ const Sidebar = ({ activeTab, onTabChange }) => {
         { id: 'consultation', label: 'AI Notes Studio', icon: FileText },
       ];
     }
+    if (user?.role === 'admin') {
+      return [
+        { id: 'applications', label: 'Doctor Applications', icon: Stethoscope },
+        { id: 'receptionists', label: 'Manage Receptionists', icon: ShieldCheck },
+      ];
+    }
     return [];
   };
 

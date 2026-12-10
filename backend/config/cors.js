@@ -1,5 +1,10 @@
 const normalizeOrigin = (origin) => (origin ? origin.trim().replace(/\/+$/, '') : '');
 
+const BASE_ALLOWED_ORIGINS = [
+  'http://localhost:5173',
+  'https://mediqueue-clinic-management.vercel.app',
+];
+
 const getAllowedOrigins = () => {
   const isProduction = process.env.NODE_ENV === 'production';
   const configured = [process.env.CLIENT_URL, process.env.CLIENT_URLS]
@@ -10,14 +15,9 @@ const getAllowedOrigins = () => {
 
   const devOrigins = isProduction
     ? []
-    : [
-        'http://localhost:5173',
-        'http://localhost:3000',
-        'http://127.0.0.1:5173',
-        'http://127.0.0.1:3000',
-      ];
+    : ['http://localhost:3000', 'http://127.0.0.1:5173', 'http://127.0.0.1:3000'];
 
-  return [...new Set([...devOrigins, ...configured])];
+  return [...new Set([...BASE_ALLOWED_ORIGINS, ...devOrigins, ...configured])];
 };
 
 const corsOriginCheck = (origin, callback) => {
@@ -34,10 +34,19 @@ const corsOriginCheck = (origin, callback) => {
   }
 
   console.warn(`[CORS] Blocked request from unauthorized origin: ${origin}`);
-  return callback(new Error(`Origin ${origin} not allowed by CORS`));
+  return callback(null, false);
+};
+
+const corsOptions = {
+  origin: corsOriginCheck,
+  methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
+  allowedHeaders: ['Content-Type', 'Authorization'],
+  credentials: true,
+  optionsSuccessStatus: 204,
 };
 
 module.exports = {
   getAllowedOrigins,
   corsOriginCheck,
+  corsOptions,
 };

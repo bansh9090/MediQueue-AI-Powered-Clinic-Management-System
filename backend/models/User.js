@@ -31,6 +31,11 @@ const userSchema = new mongoose.Schema(
       enum: ['patient', 'doctor', 'receptionist', 'admin'],
       default: 'patient',
     },
+    verificationStatus: {
+      type: String,
+      enum: ['approved', 'pending', 'rejected'],
+      default: 'approved',
+    },
   },
   {
     timestamps: true,

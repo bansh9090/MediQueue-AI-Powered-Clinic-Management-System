@@ -2,7 +2,7 @@ const { Server } = require('socket.io');
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const Doctor = require('../models/Doctor');
-const { corsOriginCheck } = require('./cors');
+const { corsOptions } = require('./cors');
 
 let io = null;
 
@@ -46,11 +46,7 @@ const canJoinRoom = (socket, room) => {
 
 const initSocket = (httpServer) => {
   io = new Server(httpServer, {
-    cors: {
-      origin: corsOriginCheck,
-      methods: ['GET', 'POST', 'PATCH', 'DELETE'],
-      credentials: true,
-    },
+    cors: corsOptions,
     transports: ['websocket', 'polling'],
   });
 
@@ -77,8 +73,12 @@ const initSocket = (httpServer) => {
 
       socket.user = user;
       if (user.role === 'doctor') {
-        const doctorProfile = await Doctor.findOne({ userId: user._id }).select('_id');
-        socket.doctorProfileId = doctorProfile ? doctorProfile._id.toString() : null;
+        if ((user.verificationStatus || 'approved') !== 'approved') {
+          socket.doctorProfileId = null;
+        } else {
+          const doctorProfile = await Doctor.findOne({ userId: user._id }).select('_id');
+          socket.doctorProfileId = doctorProfile ? doctorProfile._id.toString() : null;
+        }
       }
 
       next();

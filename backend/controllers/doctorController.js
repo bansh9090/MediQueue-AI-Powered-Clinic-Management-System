@@ -12,7 +12,15 @@ const getAllDoctors = async (req, res, next) => {
       query.specialization = new RegExp(specialization, 'i');
     }
 
-    let doctors = await Doctor.find(query).populate('userId', 'name email phone');
+    let doctors = await Doctor.find(query).populate(
+      'userId',
+      'name email phone verificationStatus'
+    );
+
+    // Exclude any doctor account that is pending or rejected
+    doctors = doctors.filter(
+      (doc) => doc.userId && (doc.userId.verificationStatus || 'approved') === 'approved'
+    );
 
     if (search) {
       const searchRegex = new RegExp(search, 'i');
@@ -39,8 +47,11 @@ const getAllDoctors = async (req, res, next) => {
 // @access  Public
 const getDoctorById = async (req, res, next) => {
   try {
-    const doctor = await Doctor.findById(req.params.id).populate('userId', 'name email phone');
-    if (!doctor) {
+    const doctor = await Doctor.findById(req.params.id).populate(
+      'userId',
+      'name email phone verificationStatus'
+    );
+    if (!doctor || (doctor.userId?.verificationStatus || 'approved') !== 'approved') {
       return res.status(404).json({
         success: false,
         message: 'Doctor not found with specified ID.',
