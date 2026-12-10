@@ -8,6 +8,7 @@ const rateLimit = require('express-rate-limit');
 
 const connectDB = require('./config/db');
 const { initSocket } = require('./config/socket');
+const { corsOriginCheck, getAllowedOrigins } = require('./config/cors');
 const { errorHandler, notFound } = require('./middleware/errorMiddleware');
 
 // Route imports
@@ -20,6 +21,7 @@ const medicalNoteRoutes = require('./routes/medicalNoteRoutes');
 
 // Initialize app & server
 const app = express();
+app.set('trust proxy', 1); // Required behind Render/Vercel reverse proxies for accurate rate limiting
 const server = http.createServer(app);
 
 // Connect to MongoDB
@@ -35,22 +37,10 @@ app.use(
   })
 );
 
-const allowedOrigins = [
-  'http://localhost:5173',
-  'http://localhost:3000',
-  process.env.CLIENT_URL,
-].filter(Boolean);
-
 app.use(
   cors({
-    origin: (origin, callback) => {
-      // allow requests with no origin (like mobile apps, curl, postman)
-      if (!origin || allowedOrigins.includes(origin)) {
-        callback(null, true);
-      } else {
-        callback(null, true); // Permissive in dev, can restrict in strict prod
-      }
-    },
+    origin: corsOriginCheck,
+    methods: ['GET', 'POST', 'PUT', 'PATCH', 'DELETE', 'OPTIONS'],
     credentials: true,
   })
 );
@@ -96,8 +86,12 @@ app.use(errorHandler);
 
 const PORT = process.env.PORT || 5000;
 
-server.listen(PORT, () => {
-  console.log(`[MediQueue Server] Running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT}`);
-});
+if (require.main === module) {
+  server.listen(PORT, () => {
+    console.log(
+      `[MediQueue Server] Running in ${process.env.NODE_ENV || 'development'} mode on port ${PORT} | Allowed CORS origins: ${getAllowedOrigins().join(', ') || '(none)'}`
+    );
+  });
+}
 
 module.exports = { app, server };

@@ -33,15 +33,27 @@ const PatientDashboard = () => {
   const [searchQuery, setSearchQuery] = useState('');
   const [selectedSpecialization, setSelectedSpecialization] = useState('All');
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
 
-  const specializations = ['All', 'Cardiology', 'Neurology', 'Pediatrics'];
+  const specializations = [
+    'All',
+    ...new Set([
+      'Cardiology',
+      'Neurology',
+      'Pediatrics',
+      ...doctors.map((d) => d.specialization).filter(Boolean),
+    ]),
+  ];
 
   const fetchDoctors = async () => {
     try {
+      setFetchError('');
       const res = await api.get('/doctors');
       setDoctors(res.data.data || []);
     } catch (err) {
-      toast.error('Failed to load clinic doctors.');
+      const msg = err.response?.data?.message || 'Failed to load clinic doctors.';
+      setFetchError(msg);
+      toast.error(msg);
     }
   };
 
@@ -50,7 +62,7 @@ const PatientDashboard = () => {
       const res = await api.get('/appointments/my');
       setMyAppointments(res.data.data || []);
     } catch (err) {
-      toast.error('Failed to load your appointments.');
+      toast.error(err.response?.data?.message || 'Failed to load your appointments.');
     }
   };
 
@@ -73,9 +85,17 @@ const PatientDashboard = () => {
       );
     };
 
+    const handleAppointmentCancelled = (cancelledData) => {
+      setMyAppointments((prev) =>
+        prev.map((apt) => (apt._id === cancelledData._id ? cancelledData : apt))
+      );
+    };
+
     socket.on('queue:status_changed', handleStatusChanged);
+    socket.on('appointment:cancelled', handleAppointmentCancelled);
     return () => {
       socket.off('queue:status_changed', handleStatusChanged);
+      socket.off('appointment:cancelled', handleAppointmentCancelled);
     };
   }, [socket]);
 
@@ -85,7 +105,10 @@ const PatientDashboard = () => {
   };
 
   const handleBookingSuccess = (newAppointment) => {
-    setMyAppointments((prev) => [newAppointment, ...prev]);
+    setMyAppointments((prev) => [
+      newAppointment,
+      ...prev.filter((a) => a._id !== newAppointment._id),
+    ]);
     setActiveTab('appointments');
   };
 
@@ -200,6 +223,17 @@ const PatientDashboard = () => {
           {loading ? (
             <div className="py-20 text-center text-slate-400 text-sm">
               Loading medical specialists...
+            </div>
+          ) : fetchError ? (
+            <div className="bg-rose-50 rounded-2xl border border-rose-200 p-8 text-center">
+              <AlertCircle className="w-10 h-10 text-rose-500 mx-auto mb-2" />
+              <h3 className="font-bold text-rose-800">{fetchError}</h3>
+              <button
+                onClick={fetchDoctors}
+                className="mt-3 px-4 py-2 rounded-xl text-xs font-bold bg-white text-rose-700 border border-rose-200 hover:bg-rose-100 transition"
+              >
+                Retry Loading Doctors
+              </button>
             </div>
           ) : filteredDoctors.length === 0 ? (
             <div className="bg-white rounded-2xl border border-slate-200 p-12 text-center">

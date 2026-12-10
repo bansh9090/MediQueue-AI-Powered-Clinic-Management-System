@@ -1,6 +1,7 @@
 const jwt = require('jsonwebtoken');
 const User = require('../models/User');
 const Doctor = require('../models/Doctor');
+const { ensureDoctorDefaultSlots } = require('../utils/slotGenerator');
 
 const generateToken = (id) => {
   return jwt.sign({ id }, process.env.JWT_SECRET || 'mediqueue_super_secret_jwt_key_2026_clinic_secure', {
@@ -40,19 +41,25 @@ const register = async (req, res, next) => {
     // If registered as doctor, create Doctor profile
     let doctorProfile = null;
     if (user.role === 'doctor') {
-      doctorProfile = await Doctor.create({
-        userId: user._id,
-        specialization: specialization || 'General Medicine',
-        roomNumber: roomNumber || 'Room 101',
-        consultationDuration: consultationDuration || 30,
-        availability: [
-          { dayOfWeek: 1, dayName: 'Monday', startTime: '09:00', endTime: '17:00', active: true },
-          { dayOfWeek: 2, dayName: 'Tuesday', startTime: '09:00', endTime: '17:00', active: true },
-          { dayOfWeek: 3, dayName: 'Wednesday', startTime: '09:00', endTime: '17:00', active: true },
-          { dayOfWeek: 4, dayName: 'Thursday', startTime: '09:00', endTime: '17:00', active: true },
-          { dayOfWeek: 5, dayName: 'Friday', startTime: '09:00', endTime: '17:00', active: true },
-        ],
-      });
+      try {
+        doctorProfile = await Doctor.create({
+          userId: user._id,
+          specialization: specialization || 'General Medicine',
+          roomNumber: roomNumber || 'Room 101',
+          consultationDuration: consultationDuration || 30,
+          availability: [
+            { dayOfWeek: 1, dayName: 'Monday', startTime: '09:00', endTime: '17:00', active: true },
+            { dayOfWeek: 2, dayName: 'Tuesday', startTime: '09:00', endTime: '17:00', active: true },
+            { dayOfWeek: 3, dayName: 'Wednesday', startTime: '09:00', endTime: '17:00', active: true },
+            { dayOfWeek: 4, dayName: 'Thursday', startTime: '09:00', endTime: '17:00', active: true },
+            { dayOfWeek: 5, dayName: 'Friday', startTime: '09:00', endTime: '17:00', active: true },
+          ],
+        });
+        await ensureDoctorDefaultSlots(doctorProfile);
+      } catch (docErr) {
+        await User.findByIdAndDelete(user._id);
+        throw docErr;
+      }
     }
 
     const token = generateToken(user._id);
@@ -66,7 +73,8 @@ const register = async (req, res, next) => {
         email: user.email,
         phone: user.phone,
         role: user.role,
-        doctorProfile: doctorProfile ? doctorProfile._id : null,
+        doctorProfileId: doctorProfile ? doctorProfile._id : null,
+        doctorProfile: doctorProfile || null,
       },
     });
   } catch (error) {

@@ -1,7 +1,36 @@
 import axios from 'axios';
 
+const PRODUCTION_API_URL = 'https://mediqueue-backend-wnjg.onrender.com/api';
+const DEVELOPMENT_API_URL = 'http://localhost:5000/api';
+
+const normalizeApiBaseUrl = (rawUrl) => {
+  const cleaned = (rawUrl || '').trim().replace(/\/+$/, '');
+  if (!cleaned) return '';
+  if (cleaned.startsWith('http') && !cleaned.endsWith('/api')) {
+    return `${cleaned}/api`;
+  }
+  return cleaned;
+};
+
+const resolveBaseUrl = () => {
+  const envUrl = normalizeApiBaseUrl(import.meta.env.VITE_API_URL);
+
+  if (import.meta.env.PROD) {
+    if (!envUrl || envUrl.includes('localhost') || envUrl.includes('127.0.0.1')) {
+      return PRODUCTION_API_URL;
+    }
+    return envUrl;
+  }
+
+  return envUrl || DEVELOPMENT_API_URL;
+};
+
+export const API_BASE_URL = resolveBaseUrl();
+
 const api = axios.create({
-  baseURL: import.meta.env.VITE_API_URL || '/api',
+  baseURL: API_BASE_URL,
+  withCredentials: true,
+  timeout: 30000,
   headers: {
     'Content-Type': 'application/json',
   },
@@ -19,15 +48,21 @@ api.interceptors.request.use(
   (error) => Promise.reject(error)
 );
 
-// Response interceptor for session expiration
+// Response interceptor for network diagnostics and session expiration
 api.interceptors.response.use(
   (response) => response,
   (error) => {
-    if (error.response && error.response.status === 401) {
-      // Don't auto-redirect on failed login attempt
-      if (!error.config.url.includes('/auth/login')) {
+    if (!error.response) {
+      console.error(
+        `[API Connection Error] Unable to reach ${API_BASE_URL}${error.config?.url || ''}:`,
+        error.message
+      );
+    } else if (error.response.status === 401) {
+      const requestUrl = error.config?.url || '';
+      if (!requestUrl.includes('/auth/login') && !requestUrl.includes('/auth/register')) {
         localStorage.removeItem('mediqueue_token');
         localStorage.removeItem('mediqueue_user');
+        window.dispatchEvent(new Event('mediqueue:unauthorized'));
       }
     }
     return Promise.reject(error);

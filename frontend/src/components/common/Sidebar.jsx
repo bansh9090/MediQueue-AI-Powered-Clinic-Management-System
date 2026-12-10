@@ -30,6 +30,7 @@ const Sidebar = ({ activeTab, onTabChange }) => {
     if (user?.role === 'doctor') {
       return [
         { id: 'today', label: "Today's Queue", icon: LayoutDashboard },
+        { id: 'slots', label: 'Manage Slots', icon: Calendar },
         { id: 'consultation', label: 'AI Notes Studio', icon: FileText },
       ];
     }

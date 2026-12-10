@@ -1,17 +1,17 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import DashboardLayout from '../layouts/DashboardLayout';
 import LiveQueueTable from '../components/queue/LiveQueueTable';
 import StatCard from '../components/common/StatCard';
 import api from '../services/api';
 import { useSocket } from '../context/SocketContext';
 import { useToast } from '../context/ToastContext';
+import { formatLocalDate } from '../utils/dateUtils';
 import {
   Users,
   Clock,
   Stethoscope,
   CheckCircle2,
   Search,
-  Filter,
   Calendar,
   RefreshCw,
 } from 'lucide-react';
@@ -21,7 +21,7 @@ const ReceptionistDashboard = () => {
   const toast = useToast();
 
   const [activeTab, setActiveTab] = useState('queue'); // 'queue' | 'all-appointments'
-  const [todayStr, setTodayStr] = useState(() => new Date().toISOString().split('T')[0]);
+  const [todayStr, setTodayStr] = useState(() => formatLocalDate());
   const [appointments, setAppointments] = useState([]);
   const [stats, setStats] = useState({
     total: 0,
@@ -37,6 +37,7 @@ const ReceptionistDashboard = () => {
   const [selectedStatus, setSelectedStatus] = useState('All');
   const [searchQuery, setSearchQuery] = useState('');
   const [loading, setLoading] = useState(true);
+  const [fetchError, setFetchError] = useState('');
 
   // Fetch doctors for filter dropdown
   useEffect(() => {
@@ -51,43 +52,85 @@ const ReceptionistDashboard = () => {
     fetchDoctors();
   }, []);
 
-  const fetchQueue = async () => {
+  const fetchQueue = useCallback(async () => {
     try {
       setLoading(true);
+      setFetchError('');
       const params = new URLSearchParams();
-      params.append('date', todayStr);
+      if (activeTab === 'queue') {
+        params.append('date', todayStr);
+      }
       if (selectedDoctorId !== 'All') params.append('doctorId', selectedDoctorId);
       if (selectedStatus !== 'All') params.append('status', selectedStatus);
-      if (searchQuery.trim()) params.append('search', searchQuery.trim());
+      if (activeTab === 'queue' && searchQuery.trim()) {
+        params.append('search', searchQuery.trim());
+      }
 
-      const res = await api.get(`/staff/queue?${params.toString()}`);
-      setAppointments(res.data.data || []);
+      const endpoint =
+        activeTab === 'all-appointments'
+          ? `/staff/appointments?${params.toString()}`
+          : `/staff/queue?${params.toString()}`;
+
+      const res = await api.get(endpoint);
+      let rows = res.data.data || [];
+
+      if (activeTab === 'all-appointments' && searchQuery.trim()) {
+        const q = searchQuery.trim().toLowerCase();
+        rows = rows.filter((apt) => {
+          const patientName = apt.patientId?.name?.toLowerCase() || '';
+          const patientPhone = apt.patientId?.phone?.toLowerCase() || '';
+          const doctorName = apt.doctorId?.userId?.name?.toLowerCase() || '';
+          return patientName.includes(q) || patientPhone.includes(q) || doctorName.includes(q);
+        });
+      }
+
+      setAppointments(rows);
       if (res.data.stats) {
         setStats(res.data.stats);
       }
     } catch (err) {
-      toast.error('Failed to fetch patient queue.');
+      const msg = err.response?.data?.message || 'Failed to fetch patient queue.';
+      setFetchError(msg);
+      toast.error(msg);
     } finally {
       setLoading(false);
     }
-  };
+  }, [activeTab, todayStr, selectedDoctorId, selectedStatus, searchQuery, toast]);
 
   useEffect(() => {
     fetchQueue();
-  }, [todayStr, selectedDoctorId, selectedStatus]);
+  }, [activeTab, todayStr, selectedDoctorId, selectedStatus]);
+
+  const refreshTodayStats = useCallback(async () => {
+    try {
+      const res = await api.get(`/staff/queue?date=${todayStr}`);
+      if (res.data.stats) setStats(res.data.stats);
+    } catch (err) {
+      console.warn('Failed to refresh queue stats:', err.message);
+    }
+  }, [todayStr]);
 
   // Real-time synchronization using Socket.IO
   useEffect(() => {
     if (!socket) return;
 
     const handleAppointmentCreated = (newAppointment) => {
+      const matchesDate =
+        activeTab === 'all-appointments' || newAppointment.appointmentDate === todayStr;
+      const newDocId = newAppointment.doctorId?._id || newAppointment.doctorId;
+      const matchesDoctor = selectedDoctorId === 'All' || newDocId === selectedDoctorId;
+      const matchesStatus =
+        selectedStatus === 'All' || newAppointment.status === selectedStatus;
+
+      if (matchesDate && matchesDoctor && matchesStatus) {
+        setAppointments((prev) => [
+          newAppointment,
+          ...prev.filter((item) => item._id !== newAppointment._id),
+        ]);
+      }
+
       if (newAppointment.appointmentDate === todayStr) {
-        setAppointments((prev) => [newAppointment, ...prev]);
-        setStats((prev) => ({
-          ...prev,
-          total: prev.total + 1,
-          booked: prev.booked + 1,
-        }));
+        refreshTodayStats();
       }
     };
 
@@ -95,19 +138,14 @@ const ReceptionistDashboard = () => {
       setAppointments((prev) =>
         prev.map((item) => (item._id === updatedApt._id ? updatedApt : item))
       );
-      // Refresh stats quietly
-      api.get(`/staff/queue?date=${todayStr}`).then((res) => {
-        if (res.data.stats) setStats(res.data.stats);
-      });
+      refreshTodayStats();
     };
 
     const handleCancelled = (cancelledApt) => {
       setAppointments((prev) =>
         prev.map((item) => (item._id === cancelledApt._id ? cancelledApt : item))
       );
-      api.get(`/staff/queue?date=${todayStr}`).then((res) => {
-        if (res.data.stats) setStats(res.data.stats);
-      });
+      refreshTodayStats();
     };
 
     socket.on('appointment:created', handleAppointmentCreated);
@@ -119,7 +157,7 @@ const ReceptionistDashboard = () => {
       socket.off('queue:status_changed', handleStatusChanged);
       socket.off('appointment:cancelled', handleCancelled);
     };
-  }, [socket, todayStr]);
+  }, [socket, activeTab, todayStr, selectedDoctorId, selectedStatus, refreshTodayStats]);
 
   const handleUpdateStatus = async (appointmentId, newStatus) => {
     try {
@@ -130,6 +168,7 @@ const ReceptionistDashboard = () => {
       setAppointments((prev) =>
         prev.map((a) => (a._id === appointmentId ? res.data.data : a))
       );
+      refreshTodayStats();
     } catch (err) {
       toast.error(err.response?.data?.message || 'Failed to update patient status.');
     }
@@ -175,15 +214,17 @@ const ReceptionistDashboard = () => {
 
         {/* Date Selector + Refresh */}
         <div className="flex items-center gap-3">
-          <div className="flex items-center gap-2 bg-white px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 shadow-2xs">
-            <Calendar className="w-4 h-4 text-blue-600" />
-            <input
-              type="date"
-              value={todayStr}
-              onChange={(e) => setTodayStr(e.target.value)}
-              className="bg-transparent focus:outline-hidden text-slate-800 font-bold"
-            />
-          </div>
+          {activeTab === 'queue' && (
+            <div className="flex items-center gap-2 bg-white px-3 py-2 rounded-xl border border-slate-200 text-xs font-semibold text-slate-700 shadow-2xs">
+              <Calendar className="w-4 h-4 text-blue-600" />
+              <input
+                type="date"
+                value={todayStr}
+                onChange={(e) => setTodayStr(e.target.value)}
+                className="bg-transparent focus:outline-hidden text-slate-800 font-bold"
+              />
+            </div>
+          )}
           <button
             onClick={fetchQueue}
             title="Refresh Queue"
@@ -282,6 +323,16 @@ const ReceptionistDashboard = () => {
       {loading ? (
         <div className="py-20 text-center text-slate-400 text-sm">
           Loading live queue feed...
+        </div>
+      ) : fetchError ? (
+        <div className="py-8 text-center bg-rose-50 rounded-2xl border border-rose-200 p-6">
+          <p className="text-sm font-semibold text-rose-700">{fetchError}</p>
+          <button
+            onClick={fetchQueue}
+            className="mt-3 px-4 py-2 rounded-xl text-xs font-bold bg-white text-rose-700 border border-rose-200 hover:bg-rose-100"
+          >
+            Retry
+          </button>
         </div>
       ) : (
         <LiveQueueTable

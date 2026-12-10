@@ -58,6 +58,10 @@ const doctorSchema = new mongoose.Schema(
       default: 30,
     },
     availability: [availabilitySchema],
+    slotsInitialized: {
+      type: Boolean,
+      default: false,
+    },
   },
   {
     timestamps: true,

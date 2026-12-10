@@ -1,48 +1,104 @@
-import React, { useState, useEffect } from 'react';
+import React, { useState, useEffect, useCallback } from 'react';
 import api from '../../services/api';
 import { useToast } from '../../context/ToastContext';
-import { Clock, Check, AlertCircle, Calendar } from 'lucide-react';
+import { useSocket } from '../../context/SocketContext';
+import { formatLocalDate, getUpcomingDates } from '../../utils/dateUtils';
+import { Clock, Check, AlertCircle, Calendar, RefreshCw } from 'lucide-react';
 
 const SlotPicker = ({ doctor, onBookingSuccess, onClose }) => {
-  const [selectedDate, setSelectedDate] = useState(() => {
-    const d = new Date();
-    return d.toISOString().split('T')[0];
-  });
+  const [selectedDate, setSelectedDate] = useState(() => formatLocalDate());
   const [slots, setSlots] = useState([]);
   const [selectedSlot, setSelectedSlot] = useState(null);
   const [reason, setReason] = useState('');
   const [loading, setLoading] = useState(false);
+  const [errorMsg, setErrorMsg] = useState('');
   const [bookingLoading, setBookingLoading] = useState(false);
   const toast = useToast();
+  const { socket } = useSocket();
 
-  // Generate 7 upcoming date options
-  const dateOptions = Array.from({ length: 7 }, (_, i) => {
-    const d = new Date();
-    d.setDate(d.getDate() + i);
-    const dateStr = d.toISOString().split('T')[0];
-    const dayLabel = i === 0 ? 'Today' : i === 1 ? 'Tomorrow' : d.toLocaleDateString('en-US', { weekday: 'short' });
-    const formatted = d.toLocaleDateString('en-US', { month: 'short', day: 'numeric' });
-    return { dateStr, dayLabel, formatted };
-  });
+  const dateOptions = getUpcomingDates(7);
 
-  const fetchSlots = async (date) => {
-    try {
-      setLoading(true);
-      setSelectedSlot(null);
-      const res = await api.get(`/slots/${doctor._id}?date=${date}`);
-      setSlots(res.data.data || []);
-    } catch (err) {
-      toast.error('Failed to load slots for selected date.');
-    } finally {
-      setLoading(false);
-    }
-  };
+  const fetchSlots = useCallback(
+    async (date, { silent = false } = {}) => {
+      if (!doctor?._id || !date) return;
+      try {
+        if (!silent) {
+          setLoading(true);
+          setSelectedSlot(null);
+        }
+        setErrorMsg('');
+        const res = await api.get(`/slots/${doctor._id}?date=${date}`);
+        setSlots(res.data.data || []);
+      } catch (err) {
+        const msg = err.response?.data?.message || 'Failed to load slots for selected date.';
+        setErrorMsg(msg);
+        if (!silent) {
+          toast.error(msg);
+        }
+      } finally {
+        if (!silent) {
+          setLoading(false);
+        }
+      }
+    },
+    [doctor?._id, toast]
+  );
 
   useEffect(() => {
     if (doctor?._id && selectedDate) {
       fetchSlots(selectedDate);
     }
-  }, [doctor, selectedDate]);
+  }, [doctor?._id, selectedDate, fetchSlots]);
+
+  // Real-time slot updates while SlotPicker modal is open
+  useEffect(() => {
+    if (!socket || !doctor?._id) return;
+
+    const roomName = `slots:${doctor._id}`;
+    const joinSlotRoom = () => {
+      socket.emit('join_room', roomName);
+    };
+
+    if (socket.connected) {
+      joinSlotRoom();
+    }
+
+    const handleSlotUpdated = (payload) => {
+      if (payload.doctorId !== doctor._id || payload.date !== selectedDate) return;
+
+      if (payload.action === 'generated' || payload.action === 'deleted') {
+        fetchSlots(selectedDate, { silent: true });
+        return;
+      }
+
+      if (payload.slotId && payload.status) {
+        setSlots((prev) =>
+          prev.map((slot) =>
+            slot._id === payload.slotId ? { ...slot, status: payload.status } : slot
+          )
+        );
+
+        setSelectedSlot((prevSelected) => {
+          if (prevSelected && prevSelected._id === payload.slotId && payload.status !== 'available') {
+            toast.warning('That slot was just booked by another patient. Please pick another time.');
+            return null;
+          }
+          return prevSelected;
+        });
+      }
+    };
+
+    socket.on('connect', joinSlotRoom);
+    socket.on('slot:updated', handleSlotUpdated);
+
+    return () => {
+      socket.off('connect', joinSlotRoom);
+      socket.off('slot:updated', handleSlotUpdated);
+      if (socket.connected) {
+        socket.emit('leave_room', roomName);
+      }
+    };
+  }, [socket, doctor?._id, selectedDate, fetchSlots, toast]);
 
   const handleBook = async () => {
     if (!selectedSlot) {
@@ -57,12 +113,17 @@ const SlotPicker = ({ doctor, onBookingSuccess, onClose }) => {
         reason: reason.trim() || 'General Consultation',
       });
 
+      setSlots((prev) =>
+        prev.map((s) => (s._id === selectedSlot._id ? { ...s, status: 'booked' } : s))
+      );
+      setSelectedSlot(null);
+
       toast.success('Appointment successfully scheduled!');
       if (onBookingSuccess) onBookingSuccess(res.data.data);
       if (onClose) onClose();
     } catch (err) {
       if (err.response?.status === 409) {
-        toast.error('⚠️ Slot conflict: This time slot was just booked by another patient! Refreshing slots...');
+        toast.error('Slot conflict: This time slot was just booked by another patient! Refreshing slots...');
         fetchSlots(selectedDate);
       } else {
         toast.error(err.response?.data?.message || 'Failed to book appointment.');
@@ -130,6 +191,19 @@ const SlotPicker = ({ doctor, onBookingSuccess, onClose }) => {
 
         {loading ? (
           <div className="py-12 text-center text-slate-400 text-sm">Loading available slots...</div>
+        ) : errorMsg ? (
+          <div className="py-6 text-center bg-rose-50 rounded-2xl border border-rose-200 p-5">
+            <AlertCircle className="w-8 h-8 text-rose-500 mx-auto mb-2" />
+            <p className="text-sm font-semibold text-rose-700">{errorMsg}</p>
+            <button
+              type="button"
+              onClick={() => fetchSlots(selectedDate)}
+              className="mt-3 inline-flex items-center gap-1.5 px-3 py-1.5 rounded-lg text-xs font-semibold bg-white text-rose-700 border border-rose-200 hover:bg-rose-100 transition"
+            >
+              <RefreshCw className="w-3.5 h-3.5" />
+              <span>Retry</span>
+            </button>
+          </div>
         ) : slots.length === 0 ? (
           <div className="py-8 text-center bg-slate-50 rounded-2xl border border-dashed border-slate-200 p-6">
             <Calendar className="w-8 h-8 text-slate-400 mx-auto mb-2" />

@@ -1,3 +1,4 @@
+const mongoose = require('mongoose');
 const Appointment = require('../models/Appointment');
 const Slot = require('../models/Slot');
 const Doctor = require('../models/Doctor');
@@ -5,7 +6,47 @@ const {
   emitAppointmentBooked,
   emitQueueStatusChanged,
   emitAppointmentCancelled,
+  emitSlotUpdated,
 } = require('../config/socket');
+
+const isTransactionUnsupportedError = (err) => {
+  if (!err) return false;
+  const msg = err.message || '';
+  return (
+    err.code === 20 ||
+    err.codeName === 'IllegalOperation' ||
+    msg.includes('Transaction numbers are only allowed on a replica set member or mongos') ||
+    msg.includes('sessions are not supported')
+  );
+};
+
+const runWithOptionalTransaction = async (work) => {
+  const session = await mongoose.startSession();
+  try {
+    let result;
+    await session.withTransaction(async () => {
+      result = await work(session);
+    });
+    return result;
+  } catch (err) {
+    if (isTransactionUnsupportedError(err)) {
+      return await work(null);
+    }
+    throw err;
+  } finally {
+    await session.endSession();
+  }
+};
+
+const populateAppointment = (appointmentId) => {
+  return Appointment.findById(appointmentId)
+    .populate('patientId', 'name email phone')
+    .populate({
+      path: 'doctorId',
+      populate: { path: 'userId', select: 'name email phone' },
+    })
+    .populate('slotId');
+};
 
 // @route   POST /api/appointments
 // @desc    Book an appointment atomically preventing double booking
@@ -14,101 +55,138 @@ const bookAppointment = async (req, res, next) => {
   try {
     const { slotId, reason, patientId: customPatientId } = req.body;
 
-    if (!slotId) {
+    if (!slotId || !mongoose.Types.ObjectId.isValid(slotId)) {
       return res.status(400).json({
         success: false,
         message: 'Please provide a valid slotId to book.',
       });
     }
 
-    // Determine booking patient: either current user or receptionist booking for patient
+    // Determine booking patient: either current user or receptionist/admin booking for patient
     let bookingPatientId = req.user._id;
     if (customPatientId && (req.user.role === 'receptionist' || req.user.role === 'admin')) {
+      if (!mongoose.Types.ObjectId.isValid(customPatientId)) {
+        return res.status(400).json({
+          success: false,
+          message: 'Invalid patientId format.',
+        });
+      }
       bookingPatientId = customPatientId;
     }
 
-    // Step 1: Check existing slot existence
-    const existingSlot = await Slot.findById(slotId);
-    if (!existingSlot) {
-      return res.status(404).json({
-        success: false,
-        message: 'Appointment slot not found.',
-      });
-    }
+    const { appointment, lockedSlot } = await runWithOptionalTransaction(async (session) => {
+      const sessionOpt = session ? { session } : {};
 
-    if (existingSlot.status !== 'available') {
-      return res.status(409).json({
-        success: false,
-        message: 'Slot is already booked or no longer available. Please select another slot.',
-      });
-    }
-
-    // Step 2: Atomic conditional lock using findOneAndUpdate
-    // Guarantees only one concurrent request can successfully mutate status from 'available' to 'booked'
-    const lockedSlot = await Slot.findOneAndUpdate(
-      {
-        _id: slotId,
-        status: 'available',
-      },
-      {
-        $set: {
-          status: 'booked',
-          patientId: bookingPatientId,
-        },
-      },
-      {
-        new: true,
+      // Step 1: Verify slot exists
+      const existingSlot = await Slot.findById(slotId, null, sessionOpt);
+      if (!existingSlot) {
+        const err = new Error('Appointment slot not found.');
+        err.statusCode = 404;
+        throw err;
       }
+
+      if (existingSlot.status !== 'available') {
+        const err = new Error(
+          'Slot is already booked or no longer available. Please select another slot.'
+        );
+        err.statusCode = 409;
+        throw err;
+      }
+
+      // Step 2: Atomic conditional lock using findOneAndUpdate
+      const claimedSlot = await Slot.findOneAndUpdate(
+        {
+          _id: slotId,
+          status: 'available',
+        },
+        {
+          $set: {
+            status: 'booked',
+            patientId: bookingPatientId,
+          },
+        },
+        {
+          new: true,
+          ...sessionOpt,
+        }
+      );
+
+      if (!claimedSlot) {
+        const err = new Error(
+          'Conflict: Slot was already booked by another patient simultaneously.'
+        );
+        err.statusCode = 409;
+        throw err;
+      }
+
+      // Step 3: Compute sequential daily queue number for doctor
+      const lastAppointment = await Appointment.findOne(
+        {
+          doctorId: claimedSlot.doctorId,
+          appointmentDate: claimedSlot.date,
+        },
+        'queueNumber',
+        sessionOpt
+      ).sort({ queueNumber: -1 });
+      const queueNumber = (lastAppointment?.queueNumber || 0) + 1;
+
+      // Step 4: Create appointment record
+      let createdAppointment;
+      try {
+        const docs = await Appointment.create(
+          [
+            {
+              patientId: bookingPatientId,
+              doctorId: claimedSlot.doctorId,
+              slotId: claimedSlot._id,
+              appointmentDate: claimedSlot.date,
+              queueNumber,
+              reason: reason || 'Clinical Consultation',
+              status: 'booked',
+            },
+          ],
+          sessionOpt
+        );
+        createdAppointment = docs[0];
+      } catch (createErr) {
+        // On standalone MongoDB (no transaction), explicitly rollback the slot lock
+        if (!session) {
+          await Slot.findByIdAndUpdate(claimedSlot._id, {
+            $set: { status: 'available', patientId: null },
+          });
+        }
+        if (createErr.code === 11000) {
+          const conflictErr = new Error(
+            'Conflict: Slot was already booked by another patient simultaneously.'
+          );
+          conflictErr.statusCode = 409;
+          throw conflictErr;
+        }
+        throw createErr;
+      }
+
+      return { appointment: createdAppointment, lockedSlot: claimedSlot };
+    });
+
+    // Step 5: Populate details AFTER DB commit
+    const populatedAppointment = await populateAppointment(appointment._id);
+
+    console.log(
+      `[Appointment] Booked ${appointment._id} for slot ${lockedSlot._id} (${lockedSlot.date} ${lockedSlot.startTime})`
     );
 
-    // If another concurrent request claimed this slot a fraction of a millisecond earlier:
-    if (!lockedSlot) {
-      return res.status(409).json({
-        success: false,
-        message: 'Conflict: Slot was already booked by another patient simultaneously.',
-      });
-    }
-
-    // Step 3: Compute daily sequential queue number for doctor
-    const countForDay = await Appointment.countDocuments({
-      doctorId: lockedSlot.doctorId,
-      appointmentDate: lockedSlot.date,
-      status: { $ne: 'cancelled' },
-    });
-    const queueNumber = countForDay + 1;
-
-    // Step 4: Create appointment record
-    let appointment;
-    try {
-      appointment = await Appointment.create({
-        patientId: bookingPatientId,
-        doctorId: lockedSlot.doctorId,
-        slotId: lockedSlot._id,
-        appointmentDate: lockedSlot.date,
-        queueNumber,
-        reason: reason || 'Clinical Consultation',
-        status: 'booked',
-      });
-    } catch (createErr) {
-      // Rollback slot lock in case appointment creation failed
-      await Slot.findByIdAndUpdate(lockedSlot._id, {
-        $set: { status: 'available', patientId: null },
-      });
-      throw createErr;
-    }
-
-    // Step 5: Populate details for response & real-time broadcast
-    const populatedAppointment = await Appointment.findById(appointment._id)
-      .populate('patientId', 'name email phone')
-      .populate({
-        path: 'doctorId',
-        populate: { path: 'userId', select: 'name email phone' },
-      })
-      .populate('slotId');
-
-    // Step 6: Dispatch real-time Socket.IO notification to Receptionist and Doctor
+    // Step 6: Broadcast real-time notifications only after DB persistence succeeds
     try {
       emitAppointmentBooked(populatedAppointment);
+      emitSlotUpdated({
+        slotId: lockedSlot._id.toString(),
+        doctorId: lockedSlot.doctorId.toString(),
+        date: lockedSlot.date,
+        startTime: lockedSlot.startTime,
+        endTime: lockedSlot.endTime,
+        status: 'booked',
+        action: 'booked',
+      });
     } catch (socketErr) {
       console.warn('[Socket Warning] Could not broadcast appointment event:', socketErr.message);
     }
@@ -119,6 +197,23 @@ const bookAppointment = async (req, res, next) => {
       data: populatedAppointment,
     });
   } catch (error) {
+    if (error.statusCode === 409 || error.code === 112 || error.code === 11000) {
+      console.warn(`[Appointment Conflict] slot=${req.body?.slotId}: ${error.message}`);
+      return res.status(409).json({
+        success: false,
+        message:
+          error.statusCode === 409
+            ? error.message
+            : 'Conflict: Slot was already booked by another patient simultaneously.',
+      });
+    }
+    if (error.statusCode === 404) {
+      return res.status(404).json({
+        success: false,
+        message: error.message,
+      });
+    }
+    console.error('[Appointment] Booking error:', error.message);
     next(error);
   }
 };
@@ -155,6 +250,7 @@ const getMyAppointments = async (req, res, next) => {
       data: appointments,
     });
   } catch (error) {
+    console.error('[Appointment] Failed to fetch user appointments:', error.message);
     next(error);
   }
 };
@@ -163,13 +259,14 @@ const getMyAppointments = async (req, res, next) => {
 // @access  Private
 const getAppointmentById = async (req, res, next) => {
   try {
-    const appointment = await Appointment.findById(req.params.id)
-      .populate('patientId', 'name email phone')
-      .populate({
-        path: 'doctorId',
-        populate: { path: 'userId', select: 'name email phone' },
-      })
-      .populate('slotId');
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid appointment ID format.',
+      });
+    }
+
+    const appointment = await populateAppointment(req.params.id);
 
     if (!appointment) {
       return res.status(404).json({
@@ -189,6 +286,19 @@ const getAppointmentById = async (req, res, next) => {
       });
     }
 
+    if (req.user.role === 'doctor') {
+      const doctorProfile = await Doctor.findOne({ userId: req.user._id });
+      if (
+        !doctorProfile ||
+        appointment.doctorId._id.toString() !== doctorProfile._id.toString()
+      ) {
+        return res.status(403).json({
+          success: false,
+          message: 'Forbidden: You do not have access to view another doctor appointment.',
+        });
+      }
+    }
+
     res.status(200).json({
       success: true,
       data: appointment,
@@ -203,6 +313,13 @@ const getAppointmentById = async (req, res, next) => {
 // @access  Private (Receptionist, Doctor, Admin)
 const updateAppointmentStatus = async (req, res, next) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid appointment ID format.',
+      });
+    }
+
     const { status } = req.body;
     const validStatuses = ['booked', 'checked-in', 'waiting', 'in-consultation', 'completed', 'cancelled'];
 
@@ -213,43 +330,75 @@ const updateAppointmentStatus = async (req, res, next) => {
       });
     }
 
-    let appointment = await Appointment.findById(req.params.id);
-    if (!appointment) {
+    const existing = await Appointment.findById(req.params.id);
+    if (!existing) {
       return res.status(404).json({
         success: false,
         message: 'Appointment not found.',
       });
     }
 
-    appointment.status = status;
-    const now = new Date();
+    if (req.user.role === 'doctor') {
+      const doctorProfile = await Doctor.findOne({ userId: req.user._id });
+      if (!doctorProfile || existing.doctorId.toString() !== doctorProfile._id.toString()) {
+        return res.status(403).json({
+          success: false,
+          message: 'Forbidden: You can only update your own appointments.',
+        });
+      }
+    }
 
-    if (status === 'checked-in' && !appointment.checkedInAt) {
-      appointment.checkedInAt = now;
-    } else if (status === 'in-consultation' && !appointment.consultationStartedAt) {
-      appointment.consultationStartedAt = now;
-    } else if (status === 'completed' && !appointment.completedAt) {
-      appointment.completedAt = now;
-    } else if (status === 'cancelled') {
-      // Release slot safely
-      await Slot.findByIdAndUpdate(appointment.slotId, {
-        $set: { status: 'available', patientId: null },
+    if (existing.status === 'cancelled' && status !== 'cancelled') {
+      return res.status(409).json({
+        success: false,
+        message: 'Cancelled appointments cannot be reactivated because their slot was released.',
       });
     }
 
-    await appointment.save();
+    const releasedSlot = await runWithOptionalTransaction(async (session) => {
+      const sessionOpt = session ? { session } : {};
+      const appointment = await Appointment.findById(req.params.id, null, sessionOpt);
+      const now = new Date();
 
-    const populated = await Appointment.findById(appointment._id)
-      .populate('patientId', 'name email phone')
-      .populate({
-        path: 'doctorId',
-        populate: { path: 'userId', select: 'name email phone' },
-      })
-      .populate('slotId');
+      appointment.status = status;
+      if (status === 'checked-in' && !appointment.checkedInAt) {
+        appointment.checkedInAt = now;
+      } else if (status === 'in-consultation' && !appointment.consultationStartedAt) {
+        appointment.consultationStartedAt = now;
+      } else if (status === 'completed' && !appointment.completedAt) {
+        appointment.completedAt = now;
+      }
 
-    // Broadcast queue update via Socket.IO
+      await appointment.save(sessionOpt);
+
+      if (status === 'cancelled') {
+        return await Slot.findByIdAndUpdate(
+          appointment.slotId,
+          { $set: { status: 'available', patientId: null } },
+          { new: true, ...sessionOpt }
+        );
+      }
+      return null;
+    });
+
+    const populated = await populateAppointment(req.params.id);
+
     try {
       emitQueueStatusChanged(populated);
+      if (status === 'cancelled') {
+        emitAppointmentCancelled(populated);
+        if (releasedSlot) {
+          emitSlotUpdated({
+            slotId: releasedSlot._id.toString(),
+            doctorId: releasedSlot.doctorId.toString(),
+            date: releasedSlot.date,
+            startTime: releasedSlot.startTime,
+            endTime: releasedSlot.endTime,
+            status: 'available',
+            action: 'released',
+          });
+        }
+      }
     } catch (socketErr) {
       console.warn('[Socket Warning] Could not broadcast queue update:', socketErr.message);
     }
@@ -260,6 +409,7 @@ const updateAppointmentStatus = async (req, res, next) => {
       data: populated,
     });
   } catch (error) {
+    console.error('[Appointment] Failed to update status:', error.message);
     next(error);
   }
 };
@@ -269,6 +419,13 @@ const updateAppointmentStatus = async (req, res, next) => {
 // @access  Private (Patient owning appointment, Receptionist, Doctor, Admin)
 const cancelAppointment = async (req, res, next) => {
   try {
+    if (!mongoose.Types.ObjectId.isValid(req.params.id)) {
+      return res.status(400).json({
+        success: false,
+        message: 'Invalid appointment ID format.',
+      });
+    }
+
     const appointment = await Appointment.findById(req.params.id);
 
     if (!appointment) {
@@ -289,29 +446,82 @@ const cancelAppointment = async (req, res, next) => {
       });
     }
 
-    // Set status to cancelled
-    appointment.status = 'cancelled';
-    await appointment.save();
+    if (req.user.role === 'doctor') {
+      const doctorProfile = await Doctor.findOne({ userId: req.user._id });
+      if (!doctorProfile || appointment.doctorId.toString() !== doctorProfile._id.toString()) {
+        return res.status(403).json({
+          success: false,
+          message: 'Forbidden: You can only cancel your own appointments.',
+        });
+      }
+    }
 
-    // Release the slot safely so another patient can book it
-    await Slot.findByIdAndUpdate(appointment.slotId, {
-      $set: {
-        status: 'available',
-        patientId: null,
-      },
+    if (appointment.status === 'cancelled') {
+      return res.status(409).json({
+        success: false,
+        message: 'This appointment has already been cancelled.',
+      });
+    }
+
+    if (appointment.status === 'completed') {
+      return res.status(400).json({
+        success: false,
+        message: 'Completed appointments cannot be cancelled.',
+      });
+    }
+
+    const { releasedSlot } = await runWithOptionalTransaction(async (session) => {
+      const sessionOpt = session ? { session } : {};
+
+      const cancelledDoc = await Appointment.findOneAndUpdate(
+        {
+          _id: appointment._id,
+          status: { $nin: ['cancelled', 'completed'] },
+        },
+        { $set: { status: 'cancelled' } },
+        { new: true, ...sessionOpt }
+      );
+
+      if (!cancelledDoc) {
+        const err = new Error('Appointment could not be cancelled (already cancelled or completed).');
+        err.statusCode = 409;
+        throw err;
+      }
+
+      const freedSlot = await Slot.findByIdAndUpdate(
+        appointment.slotId,
+        {
+          $set: {
+            status: 'available',
+            patientId: null,
+          },
+        },
+        { new: true, ...sessionOpt }
+      );
+
+      return { releasedSlot: freedSlot };
     });
 
-    const populated = await Appointment.findById(appointment._id)
-      .populate('patientId', 'name email phone')
-      .populate({
-        path: 'doctorId',
-        populate: { path: 'userId', select: 'name email phone' },
-      })
-      .populate('slotId');
+    const populated = await populateAppointment(appointment._id);
 
-    // Broadcast cancellation via Socket.IO
+    console.log(
+      `[Appointment] Cancelled ${appointment._id} and released slot ${appointment.slotId}`
+    );
+
+    // Broadcast cancellation via Socket.IO after DB commit
     try {
       emitAppointmentCancelled(populated);
+      if (releasedSlot) {
+        emitSlotUpdated({
+          slotId: releasedSlot._id.toString(),
+          doctorId: releasedSlot.doctorId.toString(),
+          date: releasedSlot.date,
+          startTime: releasedSlot.startTime,
+          endTime: releasedSlot.endTime,
+          status: 'available',
+          action: 'released',
+        });
+      }
     } catch (socketErr) {
       console.warn('[Socket Warning] Could not broadcast cancellation:', socketErr.message);
     }
@@ -322,6 +532,13 @@ const cancelAppointment = async (req, res, next) => {
       data: populated,
     });
   } catch (error) {
+    if (error.statusCode === 409) {
+      return res.status(409).json({
+        success: false,
+        message: error.message,
+      });
+    }
+    console.error('[Appointment] Cancellation error:', error.message);
     next(error);
   }
 };

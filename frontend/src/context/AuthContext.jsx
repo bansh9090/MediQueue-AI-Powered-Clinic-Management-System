@@ -32,6 +32,15 @@ export const AuthProvider = ({ children }) => {
     };
 
     fetchCurrentUser();
+
+    const handleUnauthorized = () => {
+      setToken(null);
+      setUser(null);
+    };
+    window.addEventListener('mediqueue:unauthorized', handleUnauthorized);
+    return () => {
+      window.removeEventListener('mediqueue:unauthorized', handleUnauthorized);
+    };
   }, []);
 
   const login = async (email, password) => {

@@ -18,7 +18,6 @@ const appointmentSchema = new mongoose.Schema(
       type: mongoose.Schema.Types.ObjectId,
       ref: 'Slot',
       required: true,
-      unique: true, // Only one appointment per slot
     },
     appointmentDate: {
       type: String, // "YYYY-MM-DD"
@@ -52,6 +51,17 @@ const appointmentSchema = new mongoose.Schema(
   },
   {
     timestamps: true,
+  }
+);
+
+// Enforce at most one non-cancelled appointment per slot while allowing released slots to be re-booked
+appointmentSchema.index(
+  { slotId: 1 },
+  {
+    unique: true,
+    partialFilterExpression: {
+      status: { $in: ['booked', 'checked-in', 'waiting', 'in-consultation', 'completed'] },
+    },
   }
 );
 
